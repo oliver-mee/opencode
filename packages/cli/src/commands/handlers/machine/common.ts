@@ -32,7 +32,7 @@ export const ensureMachineClient = Effect.fn("cli.machine.client")(function* () 
     return yield* Effect.fail(
       new Error("Managing machines requires the background service; run `opencode service unset disabled` first."),
     )
-  const server = yield* ServerConnection.resolve()
+  const server = yield* ServerConnection.resolve({ autostart: true })
   return OpenCode.make({ baseUrl: server.endpoint.url, headers: Service.headers(server.endpoint) })
 })
 

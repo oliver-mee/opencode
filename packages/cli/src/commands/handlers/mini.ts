@@ -12,6 +12,7 @@ export default Runtime.handler(Commands.commands.mini, (input) =>
     yield* Effect.promise(async () => validateMiniTerminal())
     const server = yield* ServerConnection.resolve({
       mismatch: "replace",
+      autostart: true,
     })
     const config = yield* Config.Service
     const global = yield* Global.Service

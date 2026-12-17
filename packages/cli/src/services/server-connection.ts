@@ -12,7 +12,10 @@ export type Args = {
   readonly server?: string
   readonly standalone?: boolean
   readonly mismatch?: "replace" | "ignore" | "error"
-  /** Start the background service when none is running. When false, use a standalone server instead. */
+  /**
+   * Start the background service when none is running. Only long-lived clients opt in; other commands use a
+   * running service, or a standalone server for this command alone, so they never leave a new service running.
+   */
   readonly autostart?: boolean
   readonly onStart?: EnsureOptions["onStart"]
 }
@@ -54,7 +57,7 @@ export const resolve = Effect.fn("cli.server-connection.resolve")(function* (arg
 
   const mismatch = args.mismatch ?? "ignore"
   const options = yield* ServiceConfig.options({ checkVersion: mismatch !== "ignore" })
-  if (args.autostart === false) {
+  if (args.autostart !== true) {
     const endpoint = yield* Service.discover({ ...options, version: undefined })
     if (!endpoint) return { endpoint: yield* start(), standalone: true } satisfies Resolved
     return { endpoint, service: managedService(options) } satisfies Resolved

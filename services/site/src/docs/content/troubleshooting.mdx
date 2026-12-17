@@ -87,7 +87,8 @@ See the [API reference](/build/api) for all endpoints and operation IDs.
 Pass a JSON request body with `--data` or `-d`, and add headers with `--header` or `-H`.
 
 <Callout type="warning">
-  Running `opencode api` may start the background service when no compatible healthy service is available.
+  When no background service is running, `opencode api` sends the request to a private server that stops when the
+  command exits. Run `opencode service start` first for requests that start work in the background.
 </Callout>
 
 ## Read logs

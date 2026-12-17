@@ -49,6 +49,11 @@ Run `opencode mini --help` to see its session, model, agent, prompt, and replay 
 By default, OpenCode discovers or starts one shared background server for your user account. Every local OpenCode client
 connects to that server, which owns sessions, configuration, integrations, permissions, and tool execution.
 
+Apart from `opencode service start` and pairing, only the terminal interfaces and `opencode machine` start the shared
+server. Other commands, such as `opencode run`,
+`opencode api`, `opencode models` and `opencode session list`, use it when it is running. Otherwise they start a
+private server that stops when the command exits.
+
 Use `--standalone` to run with a private server, or `--server` to connect to a specific server URL:
 
 ```bash

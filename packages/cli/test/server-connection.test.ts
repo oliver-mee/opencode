@@ -51,10 +51,6 @@ test("resolution groups Effect-native lifecycle operations only for the managed 
     expect(Effect.isEffect(resolved.service.restart())).toBe(true)
     expect(await runPromise(resolved.service.reconnect())).toEqual(resolved.endpoint)
 
-    const existing = await runPromise(ServerConnection.resolve({ autostart: false }))
-    expect(existing.endpoint.url).toBe(server.url.toString())
-    expect(existing.service).toBeDefined()
-
     const explicit = await runPromise(ServerConnection.resolve({ server: server.url.toString() }))
     expect(explicit.endpoint.url).toBe(server.url.toString())
     expect(explicit.service).toBeUndefined()
@@ -241,3 +237,35 @@ test("local config commands do not start or require a server", async () => {
     await fs.rm(root, { recursive: true, force: true })
   }
 })
+
+test("one-shot commands leave no background service running when none was up", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "opencode-one-shot-"))
+  const registration = path.join(root, "state", "opencode", ServiceConfig.filename())
+  try {
+    // Pin the service to a free port so a regression cannot collide with a real service.
+    const probe = Bun.serve({ port: 0, fetch: () => new Response() })
+    const port = probe.port
+    await probe.stop(true)
+    for (const dir of [path.join(root, "config"), path.join(root, "xdg-config", "opencode")]) {
+      await fs.mkdir(dir, { recursive: true })
+      await fs.writeFile(path.join(dir, ServiceConfig.filename()), JSON.stringify({ port }))
+    }
+    for (const args of [["api", "GET", "/openapi.json"], ["plugin", "list"], ["models"]]) {
+      const child = Bun.spawn([process.execPath, "run", path.join(import.meta.dir, "../src/index.ts"), ...args], {
+        cwd: path.join(import.meta.dir, ".."),
+        env: isolatedEnv(root),
+        stdout: "pipe",
+        stderr: "pipe",
+      })
+      const [stderr, exitCode] = await Promise.all([new Response(child.stderr).text(), child.exited])
+      expect({ args, exitCode, stderr }).toEqual({ args, exitCode: 0, stderr: "" })
+      expect({ args, registered: await Bun.file(registration).exists() }).toEqual({ args, registered: false })
+    }
+  } finally {
+    const leaked = await Bun.file(registration)
+      .json()
+      .catch(() => undefined)
+    if (typeof leaked?.pid === "number") process.kill(leaked.pid, "SIGTERM")
+    await fs.rm(root, { recursive: true, force: true })
+  }
+}, 60_000)

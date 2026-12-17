@@ -50,6 +50,7 @@ export default Runtime.handler(Commands, (input) =>
       server: requestedServer,
       standalone: input.standalone,
       mismatch: "replace",
+      autostart: true,
       onStart: (reason, previousVersion) => {
         Queue.offerUnsafe(serviceStarts, { reason, previousVersion })
         if (reason === "version-mismatch" && preflight.begin(previousVersion)) return
