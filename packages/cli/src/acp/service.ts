@@ -3,7 +3,7 @@ import { Project } from "@opencode/schema/project"
 import { AbsolutePath } from "@opencode/schema/schema"
 import { Session } from "@opencode/schema/session"
 import { FSUtil } from "@opencode/util/fs-util"
-import { DateTime, Effect, Ref, Schema } from "effect"
+import { DateTime, Effect, Ref, Schema, Stream } from "effect"
 import { withTimestampedFallback } from "@opencode/util/session-title-fallback"
 import type {
   AuthenticateRequest,
@@ -61,8 +61,12 @@ export interface Interface {
   readonly forkSession: (input: ForkSessionRequest) => Effect.Effect<ForkSessionResponse, ACPError.Failure>
   readonly setSessionConfigOption: (
     input: SetSessionConfigOptionRequest,
+    signal: AbortSignal,
   ) => Effect.Effect<SetSessionConfigOptionResponse, ACPError.Failure>
-  readonly setSessionMode: (input: SetSessionModeRequest) => Effect.Effect<SetSessionModeResponse, ACPError.Failure>
+  readonly setSessionMode: (
+    input: SetSessionModeRequest,
+    signal: AbortSignal,
+  ) => Effect.Effect<SetSessionModeResponse, ACPError.Failure>
   readonly prompt: (input: PromptRequest, signal: AbortSignal) => Effect.Effect<PromptResponse, ACPError.Failure>
   readonly steer: (input: ACPTurn.SteeringRequest) => Effect.Effect<ACPTurn.SteeringResponse, ACPError.Failure>
   readonly cancel: (input: CancelNotification) => Effect.Effect<void>
@@ -80,11 +84,46 @@ export function make(input: {
     return configOptions(yield* input.catalog.get(attached.cwd), yield* Ref.get(attached.selection))
   })
 
-  const withReload = <A>(attached: Attached, attempt: Effect.Effect<A, ACPError.Failure>) => {
-    const retry = () => input.catalog.reload(attached.cwd).pipe(Effect.andThen(attempt))
-    return attempt.pipe(
+  const withReload = <A>(
+    attached: Attached,
+    attempt: Effect.Effect<A, ACPError.Failure>,
+    signal: AbortSignal,
+  ) => {
+    // A provider may register its models after the first catalog read, so the requested selection is
+    // briefly absent while discovery is still running. Refresh once and re-resolve; if the selection is
+    // still absent, follow the authoritative catalog updates (the same changes stream the session fold
+    // consumes) and re-resolve on each until it lands, rather than failing on a stale read. The wait
+    // honors the request's own cancellation; on cancellation a final re-resolve against the settled
+    // catalog rejects a genuinely unknown id with its invalid-params error. No fixed timeout is added.
+    const awaitRegistration = () =>
+      input.catalog.changes(attached.cwd).pipe(
+        Stream.mapEffect(() =>
+          attempt.pipe(
+            Effect.as(true),
+            Effect.catchTags({
+              ACPInvalidModelError: () => Effect.succeed(false),
+              ACPInvalidModeError: () => Effect.succeed(false),
+              ACPInvalidEffortError: () => Effect.succeed(false),
+            }),
+          ),
+        ),
+        Stream.filter((resolved) => resolved),
+        Stream.runHead,
+        Effect.andThen(() => attempt),
+      )
+    const retry = () =>
+      input.catalog.reload(attached.cwd).pipe(
+        Effect.andThen(attempt),
+        Effect.catchTags({
+          ACPInvalidModelError: awaitRegistration,
+          ACPInvalidModeError: awaitRegistration,
+          ACPInvalidEffortError: awaitRegistration,
+        }),
+      )
+    const guarded = attempt.pipe(
       Effect.catchTags({ ACPInvalidModelError: retry, ACPInvalidModeError: retry, ACPInvalidEffortError: retry }),
     )
+    return cancelable(guarded, signal, attempt)
   }
 
   const select = Effect.fnUntraced(function* (attached: Attached, configId: string, value: string) {
@@ -262,16 +301,16 @@ export function make(input: {
       const attachment = yield* input.sessions.attach(forked, forked.location.directory, mcpServers)
       return { sessionId: attachment.attached.id, configOptions: attachment.configOptions }
     }),
-    setSessionConfigOption: Effect.fnUntraced(function* (params) {
+    setSessionConfigOption: Effect.fnUntraced(function* (params, signal) {
       const attached = yield* input.sessions.require(params.sessionId)
       const value = params.value
       if (typeof value !== "string") return yield* new ACPError.InvalidConfigOptionError({ configId: params.configId })
-      yield* withReload(attached, select(attached, params.configId, value))
+      yield* withReload(attached, select(attached, params.configId, value), signal)
       return { configOptions: yield* currentOptions(attached) }
     }),
-    setSessionMode: Effect.fnUntraced(function* (params) {
+    setSessionMode: Effect.fnUntraced(function* (params, signal) {
       const attached = yield* input.sessions.require(params.sessionId)
-      yield* withReload(attached, select(attached, "mode", params.modeId))
+      yield* withReload(attached, select(attached, "mode", params.modeId), signal)
       return {}
     }),
     prompt: (params, signal) =>
@@ -283,6 +322,29 @@ export function make(input: {
     cancel: input.turn.cancel,
   }
 }
+
+// Runs the effect until the request's own AbortSignal fires, mirroring how a prompt turn honors
+// $/cancel_request. On cancellation the optional finalizer runs (a last re-resolve against the settled
+// catalog), so a selection waiting for a late registration stops when the client cancels it and a
+// genuinely unknown id is still rejected with its invalid-params error.
+const aborted = (signal: AbortSignal) =>
+  Effect.callback<void>((resume) => {
+    if (signal.aborted) return resume(Effect.void)
+    const abort = () => resume(Effect.void)
+    signal.addEventListener("abort", abort, { once: true })
+    return Effect.sync(() => signal.removeEventListener("abort", abort))
+  })
+
+const cancelable = <A, E, R>(
+  effect: Effect.Effect<A, E, R>,
+  signal: AbortSignal,
+  on_cancel?: Effect.Effect<A, E, R>,
+) =>
+  Effect.suspend(() => {
+    if (signal.aborted) return on_cancel ?? Effect.interrupt
+    const cancel = aborted(signal).pipe(Effect.andThen(on_cancel ?? Effect.interrupt))
+    return effect.pipe(Effect.interruptible, Effect.raceFirst(cancel))
+  })
 
 const supportedMcpServers = Effect.fnUntraced(function* (servers: readonly McpServer[] = []) {
   const supported = servers.filter(

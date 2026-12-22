@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
-import { currentValue } from "./select-options"
-import { durableEvent, rpcError, secondModel, startSession, startWire } from "./wire-fixture"
+import { currentValue, selectValues } from "./select-options"
+import { durableEvent, ephemeralEvent, rpcError, secondModel, startSession, startWire } from "./wire-fixture"
 
 describe("acp catalog and config options over the wire", () => {
   test("switches model, effort, and mode against the warm catalog", async () => {
@@ -27,10 +27,19 @@ describe("acp catalog and config options over the wire", () => {
       { sessionID: sessionId, agent: "build" },
     ])
 
-    expect(await rpcError(set("effort", "maximum"))).toMatchObject({ code: -32602, data: { effort: "maximum" } })
-    expect(await rpcError(set("mode", "missing"))).toMatchObject({ code: -32602, data: { mode: "missing" } })
+    // A genuinely unknown selection waits for a catalog update that never arrives; the request's own
+    // cancellation ends the wait and a final re-resolve against the settled catalog rejects the unknown
+    // id with its invalid-params error.
+    const cancelled = (configId: string, value: string) => {
+      const controller = new AbortController()
+      const pending = acp.request("session/set_config_option", { sessionId, configId, value }, controller.signal)
+      setTimeout(() => controller.abort(), 50)
+      return rpcError(pending)
+    }
+    expect(await cancelled("effort", "maximum")).toMatchObject({ code: -32602, data: { effort: "maximum" } })
+    expect(await cancelled("mode", "missing")).toMatchObject({ code: -32602, data: { mode: "missing" } })
     expect(await rpcError(set("missing", "value"))).toMatchObject({ code: -32602, data: { configId: "missing" } })
-    expect(await rpcError(set("model", "test/missing-model"))).toMatchObject({
+    expect(await cancelled("model", "test/missing-model")).toMatchObject({
       code: -32602,
       data: { modelId: "test/missing-model" },
     })
@@ -126,5 +135,44 @@ describe("acp catalog and config options over the wire", () => {
       }),
     )
     expect(currentValue(selected, "model")).toBe("test/second-model")
+  })
+
+  test("resolves the first selection when a provider registers its models after the session opens", async () => {
+    // Two distinct new models register late, announced by model.updated as the engine does on discovery
+    // completion. The first explicit selection must wait for the authoritative catalog and pick up the
+    // real advertised effort variants, not fail on the stale boot catalog.
+    const lateA = { ...secondModel, id: "late-a", modelID: "late-a", name: "Late A", variants: [{ id: "low" }, { id: "high" }] }
+    const lateB = { ...secondModel, id: "late-b", modelID: "late-b", name: "Late B", variants: [{ id: "medium" }, { id: "max" }] }
+    await using acp = await startWire()
+    const idx = acp.server.catalog.models.findIndex((m) => m.id === secondModel.id)
+    acp.server.catalog.models.splice(idx, 1)
+    await acp.initialize()
+    const sessionId = (await acp.newSession()).sessionId
+    const register = (model: typeof lateA) => {
+      acp.server.catalog.models.push(model)
+      acp.server.send(ephemeralEvent("model.updated", {}, { directory: "/workspace" }))
+    }
+    setTimeout(() => register(lateA), 120)
+    const selectedA = await acp.request("session/set_config_option", {
+      sessionId, configId: "model", value: "test/late-a",
+    })
+    expect(currentValue(selectedA, "model")).toBe("test/late-a")
+    expect(currentValue(selectedA, "effort")).toBe("default")
+    const effortA = await acp.request("session/set_config_option", {
+      sessionId, configId: "effort", value: "high",
+    })
+    expect(currentValue(effortA, "effort")).toBe("high")
+    expect(selectValues(effortA, "effort")).toEqual(expect.arrayContaining(["low", "high"]))
+
+    setTimeout(() => register(lateB), 80)
+    const selectedB = await acp.request("session/set_config_option", {
+      sessionId, configId: "model", value: "test/late-b",
+    })
+    expect(currentValue(selectedB, "model")).toBe("test/late-b")
+    const effortB = await acp.request("session/set_config_option", {
+      sessionId, configId: "effort", value: "max",
+    })
+    expect(currentValue(effortB, "effort")).toBe("max")
+    expect(selectValues(effortB, "effort")).toEqual(expect.arrayContaining(["medium", "max"]))
   })
 })

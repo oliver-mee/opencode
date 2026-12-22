@@ -103,11 +103,11 @@ export const connect = Effect.fnUntraced(function* (client: OpenCodeClient, stre
   )
   request(
     "session/set_config_option",
-    handle((service, ctx) => service.setSessionConfigOption(ctx.params)),
+    handle((service, ctx) => service.setSessionConfigOption(ctx.params, ctx.signal)),
   )
   request(
     "session/set_mode",
-    handle((service, ctx) => service.setSessionMode(ctx.params)),
+    handle((service, ctx) => service.setSessionMode(ctx.params, ctx.signal)),
   )
   request(
     "session/prompt",
